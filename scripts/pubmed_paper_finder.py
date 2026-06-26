@@ -23,6 +23,97 @@ REQUEST_PAUSE_SECONDS = 0.34
 FETCH_BATCH_SIZE = 100
 
 
+def normalize_name(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    text = re.sub(r"&", " and ", text)
+    text = re.sub(r"[\u2010-\u2015\-_/,:;()\[\]{}.!?\"'`]+", " ", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
+
+
+def compact_name(value: Any) -> str:
+    return re.sub(r"[^a-z0-9\u3400-\u9fff]+", "", normalize_name(value))
+
+
+def build_journal_index(venue_quality_dir: Path | None) -> dict[str, tuple[str, Any]]:
+    if not venue_quality_dir:
+        return {}
+    data_path = venue_quality_dir / "journal_scores.json"
+    if not data_path.exists():
+        raise FileNotFoundError(f"journal_scores.json not found in {venue_quality_dir}")
+    data = json.loads(data_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        return {}
+    index: dict[str, tuple[str, Any]] = {}
+    for key, value in data.items():
+        names = {key}
+        if isinstance(value, dict) and value.get("name"):
+            names.add(str(value["name"]))
+        for name in names:
+            for candidate in {normalize_name(name), compact_name(name)}:
+                if candidate:
+                    index[candidate] = (key, value)
+    return index
+
+
+def lookup_journal(index: dict[str, tuple[str, Any]], name: str) -> tuple[str, Any] | None:
+    variants = [name]
+    no_parentheses = re.sub(r"\s*\([^)]*\)", "", str(name or "")).strip()
+    if no_parentheses and no_parentheses != name:
+        variants.append(no_parentheses)
+    prefix = re.split(r"[.:]", no_parentheses)[0].strip()
+    if prefix and len(prefix) >= 5:
+        variants.append(prefix)
+    for variant in variants:
+        for key in (normalize_name(variant), compact_name(variant)):
+            if key in index:
+                return index[key]
+    return None
+
+
+def venue_quality(record: dict[str, Any], journal_index: dict[str, tuple[str, Any]]) -> tuple[float, str, str]:
+    if not journal_index:
+        return 0.0, "", ""
+    journal = record.get("journal") or record.get("journal_iso") or ""
+    match = lookup_journal(journal_index, str(journal))
+    if not match:
+        return 0.0, "No matched venue metric", "low"
+    matched_name, info = match
+    info = info if isinstance(info, dict) else {}
+    quartile = str(info.get("quartile") or "").upper()
+    impact_factor = info.get("if")
+    zone = info.get("csa_zone")
+    try:
+        impact_value = float(impact_factor)
+    except (TypeError, ValueError):
+        impact_value = 0.0
+    try:
+        zone_value = int(zone)
+    except (TypeError, ValueError):
+        zone_value = 0
+
+    evidence = []
+    if impact_factor not in (None, ""):
+        evidence.append(f"IF {impact_factor}")
+    if quartile:
+        evidence.append(f"JCR {quartile}")
+    if zone not in (None, ""):
+        evidence.append(f"CAS Zone {zone}")
+
+    score = 0.0
+    if zone_value == 1 or (quartile == "Q1" and impact_value >= 10):
+        score = 35 + min(impact_value, 50) / 2
+    elif quartile == "Q1" or zone_value == 2 or impact_value >= 5:
+        score = 22 + min(impact_value, 30) / 3
+    elif quartile == "Q2":
+        score = 12 + min(impact_value, 20) / 4
+    elif evidence:
+        score = min(impact_value, 10) / 2
+
+    label = "; ".join(evidence) if evidence else f"Matched: {matched_name}"
+    return score, label, "high"
+
+
 def build_queries(topic: str, current_year: int) -> list[tuple[str, str, str]]:
     base = topic.strip()
     recent_start = max(current_year - 5, 2000)
@@ -250,16 +341,25 @@ def run_search(topic: str, max_per_query: int, current_year: int) -> tuple[list[
     return pmids, query_rows
 
 
-def rank_records(records: list[dict[str, Any]], topic: str, current_year: int) -> list[dict[str, Any]]:
+def rank_records(
+    records: list[dict[str, Any]],
+    topic: str,
+    current_year: int,
+    journal_index: dict[str, tuple[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     tokens = keyword_tokens(topic)
+    journal_index = journal_index or {}
     ranked: list[dict[str, Any]] = []
     for record in records:
         relevance, relevance_reason = relevance_score(record, tokens)
         evidence, evidence_label = evidence_score(record.get("publication_types") or [], record.get("title") or "", record.get("abstract") or "")
         recent = recency_score(record.get("year") or "", current_year)
-        total = relevance + evidence + recent
+        venue, venue_label, venue_confidence = venue_quality(record, journal_index)
+        total = relevance + evidence + recent + venue
         rec = recommendation(total, relevance, evidence)
         reasons = [relevance_reason, f"Evidence type: {evidence_label}"]
+        if venue_label:
+            reasons.append(f"Venue evidence: {venue_label}")
         if recent:
             reasons.append("Recent paper")
         ranked.append(
@@ -268,6 +368,9 @@ def rank_records(records: list[dict[str, Any]], topic: str, current_year: int) -
                 "relevance_score": round(relevance, 1),
                 "evidence_score": round(evidence, 1),
                 "recency_score": round(recent, 1),
+                "venue_score": round(venue, 1),
+                "venue_evidence": venue_label,
+                "venue_confidence": venue_confidence,
                 "total_score": round(total, 1),
                 "evidence_type": evidence_label,
                 "recommendation": rec,
@@ -312,18 +415,19 @@ def write_markdown(topic: str, ranked: list[dict[str, Any]], query_rows: list[di
             "",
             "## Ranked Candidate Papers",
             "",
-            "| Recommendation | Title | Year | Journal | Evidence type | PMID | Reason |",
-            "| --- | --- | --- | --- | --- | --- | --- |",
+            "| Recommendation | Title | Year | Journal | Venue evidence | Evidence type | PMID | Reason |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
     )
     for item in rows:
         title = str(item.get("title") or "").replace("|", "\\|")
         journal = str(item.get("journal") or "").replace("|", "\\|")
+        venue_label = str(item.get("venue_evidence") or "").replace("|", "\\|")
         reason = str(item.get("reason") or "").replace("|", "\\|")
         pmid = item.get("pmid") or ""
         link = f"[{pmid}]({item.get('pubmed_url')})" if pmid and item.get("pubmed_url") else str(pmid)
         lines.append(
-            f"| {item['recommendation']} | {title} | {item.get('year','')} | {journal} | {item.get('evidence_type','')} | {link} | {reason} |"
+            f"| {item['recommendation']} | {title} | {item.get('year','')} | {journal} | {venue_label} | {item.get('evidence_type','')} | {link} | {reason} |"
         )
     if limit and len(ranked) > limit:
         lines.append("")
@@ -343,6 +447,8 @@ def write_csv(path: Path, ranked: list[dict[str, Any]]) -> None:
         "title",
         "year",
         "journal",
+        "venue_evidence",
+        "venue_confidence",
         "evidence_type",
         "pmid",
         "pubmed_url",
@@ -362,6 +468,11 @@ def main() -> int:
     parser.add_argument("topic", help="English PubMed topic or Boolean query")
     parser.add_argument("--max-per-query", type=int, default=40)
     parser.add_argument("--current-year", type=int, default=2026)
+    parser.add_argument(
+        "--venue-quality-dir",
+        type=Path,
+        help="Optional path to paper-quality-filter/references for journal_scores.json venue metrics",
+    )
     parser.add_argument("--output", type=Path, default=Path("pubmed_results.md"))
     parser.add_argument("--json-output", type=Path)
     parser.add_argument("--csv-output", type=Path)
@@ -374,7 +485,8 @@ def main() -> int:
         return 1
 
     records = fetch_records(pmids)
-    ranked = rank_records(records, args.topic, args.current_year)
+    journal_index = build_journal_index(args.venue_quality_dir)
+    ranked = rank_records(records, args.topic, args.current_year, journal_index)
 
     args.output.write_text(write_markdown(args.topic, ranked, query_rows, args.show), encoding="utf-8")
     if args.json_output:

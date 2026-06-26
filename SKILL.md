@@ -17,7 +17,13 @@ The Skill focuses on open PubMed retrieval signals:
 - evidence type, such as systematic review, meta-analysis, randomized controlled trial, clinical trial, cohort/real-world study, review, or original article;
 - recency.
 
-It does **not** include proprietary Journal Impact Factor, JCR quartile, or CAS journal partition data. If users have legally licensed local journal metrics, they may combine this Skill's output with their own downstream quality-filter workflow.
+It can optionally connect to the companion `paper-quality-filter` repository for venue-level evidence such as impact factor, JCR quartile, and CAS zone:
+
+```text
+https://github.com/yilaai/paper-quality-filter
+```
+
+Do not duplicate large venue datasets inside this Skill. Keep `pubmed-paper-finder` focused on PubMed retrieval and use `--venue-quality-dir` when users want venue-quality enrichment.
 
 ## When To Use
 
@@ -69,13 +75,13 @@ The script:
 1. searches PubMed via NCBI E-utilities;
 2. merges and deduplicates PMIDs;
 3. fetches metadata and abstracts in batches;
-4. scores each record using topic relevance, evidence type, and recency;
+4. scores each record using topic relevance, evidence type, recency, and optional venue evidence;
 5. exports Markdown, JSON, and/or CSV.
 
 Default output columns:
 
 ```text
-Recommendation | Title | Year | Journal | Evidence Type | PMID | Reason
+Recommendation | Title | Year | Journal | Venue Evidence | Evidence Type | PMID | Reason
 ```
 
 ### 4. Explain The Result Carefully
@@ -104,6 +110,14 @@ python scripts/pubmed_paper_finder.py "SGLT2 inhibitors chronic kidney disease r
   --output ranked_pubmed.md \
   --json-output ranked_pubmed.json \
   --csv-output ranked_pubmed.csv
+```
+
+With optional venue-quality evidence from `paper-quality-filter`:
+
+```bash
+python scripts/pubmed_paper_finder.py "SGLT2 inhibitors chronic kidney disease renal outcomes" \
+  --venue-quality-dir ../paper-quality-filter/references \
+  --output ranked_pubmed_with_quality.md
 ```
 
 Smaller quick test:

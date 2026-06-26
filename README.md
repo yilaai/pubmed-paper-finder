@@ -23,7 +23,9 @@ This Skill helps an agent:
 
 ## Important Scope
 
-This open-source repository does **not** include proprietary Journal Impact Factor, JCR quartile, CAS journal partition, or other licensed journal-metric datasets.
+This repository does not duplicate journal-metric datasets. For venue-level quality evidence, it can optionally connect to the companion open-source dataset:
+
+https://github.com/yilaai/paper-quality-filter
 
 The default ranking uses open PubMed signals:
 
@@ -32,7 +34,7 @@ The default ranking uses open PubMed signals:
 - recency;
 - PMID traceability.
 
-If you have legally licensed local journal metrics, you can combine this output with your own downstream quality-filtering workflow.
+If you provide `paper-quality-filter/references`, the script can also add venue evidence such as impact factor, JCR quartile, and CAS zone.
 
 ## Repository Structure
 
@@ -45,7 +47,10 @@ pubmed-paper-finder/
 └── examples/
     ├── sglt2_results.md
     ├── sglt2_results.json
-    └── sglt2_results.csv
+    ├── sglt2_results.csv
+    ├── sglt2_results_with_quality.md
+    ├── sglt2_results_with_quality.json
+    └── sglt2_results_with_quality.csv
 ```
 
 ## Quick Start
@@ -65,6 +70,16 @@ python scripts/pubmed_paper_finder.py "SGLT2 inhibitors chronic kidney disease r
   --csv-output pubmed_results.csv
 ```
 
+Use the companion venue-quality dataset:
+
+```bash
+git clone https://github.com/yilaai/paper-quality-filter.git ../paper-quality-filter
+
+python scripts/pubmed_paper_finder.py "SGLT2 inhibitors chronic kidney disease renal outcomes" \
+  --venue-quality-dir ../paper-quality-filter/references \
+  --output pubmed_results_with_quality.md
+```
+
 Run a smaller quick test:
 
 ```bash
@@ -76,10 +91,10 @@ python scripts/pubmed_paper_finder.py "lung cancer immunotherapy biomarkers" --m
 The Markdown report includes:
 
 ```text
-Recommendation | Title | Year | Journal | Evidence type | PMID | Reason
+Recommendation | Title | Year | Journal | Venue evidence | Evidence type | PMID | Reason
 ```
 
-Recommendation tiers are reading-priority labels, not journal-quality labels:
+Recommendation tiers are reading-priority labels. When `--venue-quality-dir` is provided, venue-level evidence can influence the priority:
 
 - `Strongly recommended`: highly relevant and strong evidence type, or very relevant recent review/trial evidence.
 - `Keep for review`: relevant and likely useful for background, comparison, or citation screening.
@@ -105,6 +120,18 @@ Deduplicated PubMed records: 41
 ```
 
 See [`examples/sglt2_results.md`](examples/sglt2_results.md).
+
+With companion venue-quality data:
+
+```text
+Deduplicated PubMed records: 41
+- Strongly recommended: 27
+- Keep for review: 14
+- Supplementary: 0
+- Needs manual check: 0
+```
+
+See [`examples/sglt2_results_with_quality.md`](examples/sglt2_results_with_quality.md).
 
 ## How The Search Works
 
